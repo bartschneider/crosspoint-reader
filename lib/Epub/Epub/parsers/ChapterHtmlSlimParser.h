@@ -5,10 +5,12 @@
 #include <climits>
 #include <functional>
 #include <memory>
+#include <string>
 
 #include "../ParsedText.h"
 #include "../blocks/TextBlock.h"
 
+class Epub;
 class Page;
 class GfxRenderer;
 
@@ -17,6 +19,8 @@ class GfxRenderer;
 class ChapterHtmlSlimParser {
   const char* filepath;
   GfxRenderer& renderer;
+  Epub* epub;                   // Pointer to EPUB for image loading
+  std::string chapterCachePath;  // Cache directory for this chapter
   std::function<void(std::unique_ptr<Page>)> completePageFn;
   int depth = 0;
   int skipUntilDepth = INT_MAX;
@@ -39,6 +43,9 @@ class ChapterHtmlSlimParser {
 
   void startNewTextBlock(TextBlock::BLOCK_STYLE style);
   void makePages();
+  void processImageTag(const XML_Char** atts);
+  void addImageToPage(const std::string& cachedPath, int16_t width, int16_t height);
+  std::string resolveImagePath(const char* src) const;
   // XML callbacks
   static void XMLCALL startElement(void* userData, const XML_Char* name, const XML_Char** atts);
   static void XMLCALL characterData(void* userData, const XML_Char* s, int len);
@@ -48,9 +55,12 @@ class ChapterHtmlSlimParser {
   explicit ChapterHtmlSlimParser(const char* filepath, GfxRenderer& renderer, const int fontId,
                                  const float lineCompression, const int marginTop, const int marginRight,
                                  const int marginBottom, const int marginLeft, const bool extraParagraphSpacing,
-                                 const std::function<void(std::unique_ptr<Page>)>& completePageFn)
+                                 const std::function<void(std::unique_ptr<Page>)>& completePageFn,
+                                 Epub* epubPtr = nullptr, const std::string& cachePath = "")
       : filepath(filepath),
         renderer(renderer),
+        epub(epubPtr),
+        chapterCachePath(cachePath),
         fontId(fontId),
         lineCompression(lineCompression),
         marginTop(marginTop),

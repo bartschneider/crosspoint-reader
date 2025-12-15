@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -6,6 +7,7 @@
 
 enum PageElementTag : uint8_t {
   TAG_PageLine = 1,
+  TAG_PageImage = 2,
 };
 
 // represents something that has been added to a page
@@ -15,6 +17,7 @@ class PageElement {
   int16_t yPos;
   explicit PageElement(const int16_t xPos, const int16_t yPos) : xPos(xPos), yPos(yPos) {}
   virtual ~PageElement() = default;
+  virtual PageElementTag getTag() const = 0;
   virtual void render(GfxRenderer& renderer, int fontId) = 0;
   virtual void serialize(std::ostream& os) = 0;
 };
@@ -26,9 +29,29 @@ class PageLine final : public PageElement {
  public:
   PageLine(std::shared_ptr<TextBlock> block, const int16_t xPos, const int16_t yPos)
       : PageElement(xPos, yPos), block(std::move(block)) {}
+  PageElementTag getTag() const override { return TAG_PageLine; }
   void render(GfxRenderer& renderer, int fontId) override;
   void serialize(std::ostream& os) override;
   static std::unique_ptr<PageLine> deserialize(std::istream& is);
+};
+
+// an image element on a page
+class PageImage final : public PageElement {
+  std::string cachedBitmapPath;  // Path to cached 1-bit bitmap on SD
+  int16_t width;
+  int16_t height;
+
+ public:
+  PageImage(std::string path, const int16_t w, const int16_t h, const int16_t xPos, const int16_t yPos)
+      : PageElement(xPos, yPos), cachedBitmapPath(std::move(path)), width(w), height(h) {}
+  PageElementTag getTag() const override { return TAG_PageImage; }
+  void render(GfxRenderer& renderer, int fontId) override;
+  void serialize(std::ostream& os) override;
+  static std::unique_ptr<PageImage> deserialize(std::istream& is);
+
+  int16_t getWidth() const { return width; }
+  int16_t getHeight() const { return height; }
+  const std::string& getCachedPath() const { return cachedBitmapPath; }
 };
 
 class Page {

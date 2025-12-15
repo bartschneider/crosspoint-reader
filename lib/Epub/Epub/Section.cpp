@@ -136,7 +136,8 @@ bool Section::persistPageDataToSD(const int fontId, const float lineCompression,
 
   ChapterHtmlSlimParser visitor(sdTmpHtmlPath.c_str(), renderer, fontId, lineCompression, marginTop, marginRight,
                                 marginBottom, marginLeft, extraParagraphSpacing,
-                                [this](std::unique_ptr<Page> page) { this->onPageComplete(std::move(page)); });
+                                [this](std::unique_ptr<Page> page) { this->onPageComplete(std::move(page)); },
+                                epub.get(), cachePath);
   success = visitor.parseAndBuildPages();
 
   SD.remove(tmpHtmlPath.c_str());

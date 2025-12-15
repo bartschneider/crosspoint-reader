@@ -1,7 +1,9 @@
 #include "ChapterHtmlSlimParser.h"
 
+#include <Epub.h>
 #include <GfxRenderer.h>
 #include <HardwareSerial.h>
+#include <ImageProcessor.h>
 #include <expat.h>
 
 #include "../Page.h"
@@ -62,8 +64,13 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
   }
 
   if (matches(name, IMAGE_TAGS, NUM_IMAGE_TAGS)) {
-    // TODO: Start processing image tags
-    self->skipUntilDepth = self->depth;
+    // Process image tag if epub is available
+    if (self->epub && !self->chapterCachePath.empty()) {
+      self->processImageTag(atts);
+    } else {
+      Serial.printf("[%lu] [EHP] Skipping image - no epub/cache available\n", millis());
+    }
+    // img is a self-closing tag, no need to skip children
     self->depth += 1;
     return;
   }
@@ -278,4 +285,125 @@ void ChapterHtmlSlimParser::makePages() {
   if (extraParagraphSpacing) {
     currentPageNextY += lineHeight / 2;
   }
+}
+
+std::string ChapterHtmlSlimParser::resolveImagePath(const char* src) const {
+  if (!src || !epub) {
+    return "";
+  }
+
+  std::string srcStr(src);
+
+  // If src starts with "../", resolve relative to content base path
+  std::string basePath = epub->getBasePath();
+
+  // Remove leading "./" if present
+  if (srcStr.length() > 2 && srcStr[0] == '.' && srcStr[1] == '/') {
+    srcStr = srcStr.substr(2);
+  }
+
+  // Handle "../" relative paths
+  while (srcStr.length() > 3 && srcStr[0] == '.' && srcStr[1] == '.' && srcStr[2] == '/') {
+    srcStr = srcStr.substr(3);
+    // Go up one directory in basePath
+    size_t lastSlash = basePath.rfind('/');
+    if (lastSlash != std::string::npos) {
+      basePath = basePath.substr(0, lastSlash);
+    }
+  }
+
+  // Combine base path and src
+  if (!basePath.empty() && basePath.back() != '/') {
+    basePath += '/';
+  }
+
+  return basePath + srcStr;
+}
+
+void ChapterHtmlSlimParser::processImageTag(const XML_Char** atts) {
+  // Extract src attribute
+  const char* src = nullptr;
+  for (int i = 0; atts[i]; i += 2) {
+    if (strcmp(atts[i], "src") == 0) {
+      src = atts[i + 1];
+      break;
+    }
+  }
+
+  if (!src) {
+    Serial.printf("[%lu] [EHP] Image tag has no src attribute\n", millis());
+    return;
+  }
+
+  Serial.printf("[%lu] [EHP] Found image: %s\n", millis(), src);
+
+  // Flush any pending text before the image
+  if (currentTextBlock && !currentTextBlock->isEmpty()) {
+    makePages();
+    currentTextBlock.reset(new ParsedText(TextBlock::JUSTIFIED));
+  }
+
+  // Resolve the image path relative to EPUB structure
+  std::string imagePath = resolveImagePath(src);
+  if (imagePath.empty()) {
+    Serial.printf("[%lu] [EHP] Could not resolve image path\n", millis());
+    return;
+  }
+
+  Serial.printf("[%lu] [EHP] Resolved image path: %s\n", millis(), imagePath.c_str());
+
+  // Calculate max dimensions for the image
+  int maxWidth = GfxRenderer::getScreenWidth() - marginLeft - marginRight;
+  int maxHeight = static_cast<int>((GfxRenderer::getScreenHeight() - marginTop - marginBottom) * 0.8f);
+
+  // Process image (decode and cache)
+  std::string cachedPath = ImageProcessor::processImage(*epub, imagePath, chapterCachePath, maxWidth, maxHeight);
+
+  if (cachedPath.empty()) {
+    Serial.printf("[%lu] [EHP] Image processing failed or not implemented\n", millis());
+    return;
+  }
+
+  // Read cached image dimensions
+  FILE* f = fopen(cachedPath.c_str(), "rb");
+  if (!f) {
+    Serial.printf("[%lu] [EHP] Could not open cached image: %s\n", millis(), cachedPath.c_str());
+    return;
+  }
+
+  uint16_t width, height;
+  fread(&width, sizeof(uint16_t), 1, f);
+  fread(&height, sizeof(uint16_t), 1, f);
+  fclose(f);
+
+  addImageToPage(cachedPath, static_cast<int16_t>(width), static_cast<int16_t>(height));
+}
+
+void ChapterHtmlSlimParser::addImageToPage(const std::string& cachedPath, int16_t width, int16_t height) {
+  const int pageHeight = GfxRenderer::getScreenHeight() - marginTop - marginBottom;
+
+  // Create page if needed
+  if (!currentPage) {
+    currentPage.reset(new Page());
+    currentPageNextY = marginTop;
+  }
+
+  // Check if image fits on current page
+  if (currentPageNextY + height > pageHeight) {
+    // Image doesn't fit, start new page
+    completePageFn(std::move(currentPage));
+    currentPage.reset(new Page());
+    currentPageNextY = marginTop;
+  }
+
+  // Center the image horizontally
+  int16_t xPos = marginLeft + (GfxRenderer::getScreenWidth() - marginLeft - marginRight - width) / 2;
+
+  // Add image to page
+  currentPage->elements.push_back(std::make_shared<PageImage>(cachedPath, width, height, xPos, currentPageNextY));
+  currentPageNextY += height;
+
+  // Add some spacing after the image
+  const int lineHeight = renderer.getLineHeight(fontId) * lineCompression;
+  currentPageNextY += lineHeight / 2;
 }
