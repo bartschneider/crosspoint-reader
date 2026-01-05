@@ -364,6 +364,23 @@ void CrossPointWebServer::handleUpload() const {
     Serial.printf("[%lu] [WEB] [UPLOAD] File created successfully: %s\n", millis(), filePath.c_str());
   } else if (upload.status == UPLOAD_FILE_WRITE) {
     if (uploadFile && uploadError.isEmpty()) {
+      // Check for memory pressure - abort if free heap is critically low
+      // ESP32-C3 needs ~20KB free heap minimum for WiFi/TCP stack to function
+      constexpr size_t MIN_FREE_HEAP = 20000;
+      const size_t freeHeap = ESP.getFreeHeap();
+      if (freeHeap < MIN_FREE_HEAP) {
+        uploadError = "Upload aborted: insufficient memory";
+        uploadFile.close();
+        // Delete the incomplete file
+        String filePath = uploadPath;
+        if (!filePath.endsWith("/")) filePath += "/";
+        filePath += uploadFileName;
+        SdMan.remove(filePath.c_str());
+        Serial.printf("[%lu] [WEB] [UPLOAD] ABORT: Free heap critically low (%d bytes < %d minimum)\n", millis(),
+                      freeHeap, MIN_FREE_HEAP);
+        return;
+      }
+
       const unsigned long writeStartTime = millis();
       const size_t written = uploadFile.write(upload.buf, upload.currentSize);
       const unsigned long writeEndTime = millis();
@@ -372,6 +389,11 @@ void CrossPointWebServer::handleUpload() const {
       if (written != upload.currentSize) {
         uploadError = "Failed to write to SD card - disk may be full";
         uploadFile.close();
+        // Delete the incomplete file
+        String filePath = uploadPath;
+        if (!filePath.endsWith("/")) filePath += "/";
+        filePath += uploadFileName;
+        SdMan.remove(filePath.c_str());
         Serial.printf("[%lu] [WEB] [UPLOAD] WRITE ERROR - expected %d, wrote %d\n", millis(), upload.currentSize,
                       written);
       } else {
@@ -381,14 +403,18 @@ void CrossPointWebServer::handleUpload() const {
         if (uploadSize - lastLoggedSize >= 51200 || writeDuration > 100) {
           const unsigned long timeSinceStart = millis() - uploadStartTime;
           const unsigned long timeSinceLastWrite = millis() - lastWriteTime;
-          const float kbps = (uploadSize / 1024.0) / (timeSinceStart / 1000.0);
+          // Guard against division by zero
+          const float kbps = (timeSinceStart > 0) ? (uploadSize / 1024.0f) / (timeSinceStart / 1000.0f) : 0.0f;
 
           Serial.printf(
               "[%lu] [WEB] [UPLOAD] Progress: %d bytes (%.1f KB), %.1f KB/s, write took %lu ms, gap since last: %lu "
-              "ms\n",
-              millis(), uploadSize, uploadSize / 1024.0, kbps, writeDuration, timeSinceLastWrite);
+              "ms, free heap: %d\n",
+              millis(), uploadSize, uploadSize / 1024.0, kbps, writeDuration, timeSinceLastWrite, ESP.getFreeHeap());
           lastLoggedSize = uploadSize;
         }
+
+        // Yield to allow WiFi stack to process - critical for preventing watchdog timeout on slow SD cards
+        yield();
         lastWriteTime = millis();
       }
     }
